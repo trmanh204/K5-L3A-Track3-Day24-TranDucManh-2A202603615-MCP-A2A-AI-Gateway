@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Day 24 AG-UI · Live Investigation &amp; Chat</title>
+<style>
+  :root {
+    --bg: #f1f5f9; --card: #ffffff; --border: #cbd5e1; --ink: #0f172a;
+    --muted: #64748b; --accent: #2563eb; --ok: #15803d; --warn: #b45309; --bad: #b91c1c;
+    --chip: #e2e8f0;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+         background: var(--bg); color: var(--ink); font-size: 14px; }
+  header { background: #0f172a; color: #f8fafc; padding: 12px 20px; display: flex;
+           align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  header h1 { margin: 0; font-size: 16px; }
+  .controls { display: flex; gap: 8px; align-items: center; }
+  select, input, button { padding: 7px 10px; border-radius: 6px; border: 1px solid var(--border); font-size: 13px; }
+  button { background: var(--accent); color: #fff; border-color: var(--accent); cursor: pointer; font-weight: 600; }
+  button:disabled { opacity: 0.55; cursor: not-allowed; }
+  .layout { display: grid; grid-template-columns: 1.3fr 1fr; gap: 14px; padding: 14px; max-width: 1400px; margin: 0 auto; }
+  @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+  .pane { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px;
+          display: flex; flex-direction: column; min-height: 75vh; }
+  .pane h2 { margin: 0 0 10px 0; font-size: 13px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--chip); }
+  .pill-ok { background: #dcfce7; color: var(--ok); }
+  .pill-run { background: #fef3c7; color: var(--warn); }
+  .pill-err { background: #fee2e2; color: var(--bad); }
+  .section { margin-bottom: 12px; }
+  .log-list { max-height: 260px; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; padding: 8px; }
+  .row { padding: 5px 6px; border-bottom: 1px solid #f1f5f9; font-size: 13px; }
+  .row:last-child { border-bottom: none; }
+  code { background: #f1f5f9; padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+  pre { background: #f8fafc; border: 1px solid var(--border); border-radius: 8px; padding: 10px;
+        overflow-x: auto; font-size: 12px; margin: 0; max-height: 220px; }
+  .chat-box { flex: 1; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px;
+              padding: 10px; margin-bottom: 10px; display: flex; flex-direction: column; gap: 8px; }
+  .msg { padding: 8px 10px; border-radius: 8px; max-width: 90%; white-space: pre-wrap; }
+  .msg-user { align-self: flex-end; background: #dbeafe; }
+  .msg-assistant { align-self: flex-start; background: #f1f5f9; }
+  .chat-form { display: flex; gap: 8px; }
+  .chat-form input { flex: 1; }
+</style>
+</head>
+<body>
+  <header>
+    <h1>Day 24 AG-UI · Live Multi-Agent Investigation &amp; Chat</h1>
+    <div class="controls">
+      <select id="case-select" aria-label="Select case"></select>
+      <button id="run-btn" type="button">Investigate</button>
+      <span class="pill" id="run-status">idle</span>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="pane">
+      <h2>1. Live Investigation Timeline (AG-UI SSE)</h2>
+      <div class="section">
+        <strong>MCP Tool Calls &amp; Agent Steps</strong>
+        <div class="log-list" id="events-log"></div>
+      </div>
+      <div class="section">
+        <strong>Trace Timeline (via JSON Patch STATE_DELTA)</strong>
+        <div class="log-list" id="timeline-log"></div>
+      </div>
+      <div class="section">
+        <strong>Final Output State</strong>
+        <pre id="output-json">No case investigated yet.</pre>
+      </div>
+    </section>
+
+    <section class="pane">
+      <h2>2. Grounded Follow-up Chat</h2>
+      <div class="chat-box" id="chat-box"></div>
+      <form class="chat-form" id="chat-form">
+        <input id="chat-input" type="text" placeholder="Hỏi tiếp: hoàn bao nhiêu? ai chịu trách nhiệm? bằng chứng nào?" autocomplete="off">
+        <button id="send-btn" type="submit" disabled>Send</button>
+      </form>
+    </section>
+  </main>
+
+<script>
+(function () {
+  "use strict";
+  let threadId = "thr_" + Math.random().toString(36).slice(2, 10);
+  let appState = { status: "idle", case_id: null, timeline: [], output: null };
+  const toolBuffer = new Map();
+  let currentAssistantEl = null;
+
+  const caseSelect = document.getElementById("case-select");
+  const runBtn = document.getElementById("run-btn");
+  const sendBtn = document.getElementById("send-btn");
+  const statusEl = document.getElementById("run-status");
+  const eventsLog = document.getElementById("events-log");
+  const timelineLog = document.getElementById("timeline-log");
+  const outputJson = document.getElementById("output-json");
+  const chatBox = document.getElementById("chat-box");
+  const chatInput = document.getElementById("chat-input");
+
+  function clearNode(el) {
+    while (el.firstChild) el.removeChild(el.firstChild);
+  }
+
+  function appendLog(container, text) {
+    const div = document.createElement("div");
+    div.className = "row";
+    div.textContent = text;
+    container.appendChild(div);
+    container.scrollTop = container.scrollHeight;
+  }
+
+  function appendChat(role, text) {
+    const div = document.createElement("div");
+    div.className = "msg " + (role === "user" ? "msg-user" : "msg-assistant");
+    div.textContent = text;
+    chatBox.appendChild(div);
+    chatBox.scrollTop = chatBox.scrollHeight;
+    return div;
+  }
+
+  function applyPatchOp(state, op) {
+    if (op.op === "add" && op.path === "/timeline/-") {
+      state.timeline.push(op.value);
+    } else if (op.op === "replace" && op.path === "/output") {
+      state.output = op.value;
+    } else if (op.op === "replace" && op.path === "/status") {
+      state.status = op.value;
+    }
+  }
+
+  function renderState() {
+    clearNode(timelineLog);
+    appState.timeline.forEach(ev => {
+      const detail = [ev.decision_code, ev.tool_name].filter(Boolean).join(" / ");
+      appendLog(timelineLog, "[" + ev.actor + "] " + ev.event_type + (detail ? " · " + detail : ""));
+    });
+    if (appState.output) {
+      outputJson.textContent = JSON.stringify(appState.output, null, 2);
+      sendBtn.disabled = false;
+    }
+  }
+
+  function setStatus(label, kind) {
+    statusEl.textContent = label;
+    statusEl.className = "pill " + (kind === "ok" ? "pill-ok" : kind === "err" ? "pill-err" : "pill-run");
+  }
+
+  function handleEvent(ev) {
+    switch (ev.type) {
+      case "RUN_STARTED":
+        setStatus("running", "run");
+        break;
+      case "STATE_SNAPSHOT":
+        appState = ev.snapshot;
+        renderState();
+        break;
+      case "STATE_DELTA":
+        (ev.delta || []).forEach(op => applyPatchOp(appState, op));
+        renderState();
+        break;
+      case "STEP_STARTED":
+        appendLog(eventsLog, "STEP_STARTED: " + ev.stepName);
+        break;
+      case "STEP_FINISHED":
+        appendLog(eventsLog, "STEP_FINISHED: " + ev.stepName);
+        break;
+      case "TOOL_CALL_START":
+        toolBuffer.set(ev.toolCallId, { name: ev.toolCallName, args: "" });
+        appendLog(eventsLog, "TOOL_CALL_START: " + ev.toolCallName + " (" + ev.toolCallId + ")");
+        break;
+      case "TOOL_CALL_ARGS":
+        if (toolBuffer.has(ev.toolCallId)) toolBuffer.get(ev.toolCallId).args += ev.delta || "";
+        break;
+      case "TOOL_CALL_END": {
+        const entry = toolBuffer.get(ev.toolCallId);
+        if (entry) appendLog(eventsLog, "TOOL_CALL_END: " + entry.name + " " + entry.args);
+        break;
+      }
+      case "TOOL_CALL_RESULT":
+        appendLog(eventsLog, "TOOL_CALL_RESULT (" + ev.toolCallId + "): " + ev.content);
+        break;
+      case "TEXT_MESSAGE_START":
+        currentAssistantEl = appendChat("assistant", "");
+        break;
+      case "TEXT_MESSAGE_CONTENT":
+        if (currentAssistantEl) {
+          currentAssistantEl.textContent += ev.delta || "";
+          chatBox.scrollTop = chatBox.scrollHeight;
+        }
+        break;
+      case "TEXT_MESSAGE_END":
+        currentAssistantEl = null;
+        break;
+      case "RUN_FINISHED":
+        setStatus("done", "ok");
+        break;
+      case "RUN_ERROR":
+        setStatus("error", "err");
+        appendLog(eventsLog, "RUN_ERROR: " + ev.message);
+        appendChat("assistant", "Error: " + ev.message);
+        break;
+    }
+  }
+
+  async function postRun(payload) {
+    runBtn.disabled = true;
+    const res = await fetch("/agent", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Accept": "text/event-stream" },
+      body: JSON.stringify(payload)
+    });
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const parts = buffer.split("\n\n");
+      buffer = parts.pop() || "";
+      for (const chunk of parts) {
+        const lines = chunk.split("\n").filter(l => l.startsWith("data:"));
+        for (const line of lines) {
+          const jsonStr = line.slice(5).trim();
+          if (jsonStr) handleEvent(JSON.parse(jsonStr));
+        }
+      }
+    }
+    runBtn.disabled = false;
+  }
+
+  runBtn.addEventListener("click", async () => {
+    const cid = caseSelect.value;
+    if (!cid) return;
+    threadId = "thr_" + Math.random().toString(36).slice(2, 10);
+    clearNode(eventsLog);
+    clearNode(timelineLog);
+    clearNode(chatBox);
+    outputJson.textContent = "Investigating " + cid + "...";
+    sendBtn.disabled = true;
+    await postRun({
+      threadId,
+      runId: "run_" + Date.now(),
+      state: { case_id: cid },
+      messages: [{ id: "u_" + Date.now(), role: "user", content: cid }],
+      tools: [],
+      context: [],
+      forwardedProps: { case_id: cid }
+    });
+  });
+
+  document.getElementById("chat-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const text = chatInput.value.trim();
+    if (!text) return;
+    chatInput.value = "";
+    appendChat("user", text);
+    await postRun({
+      threadId,
+      runId: "run_" + Date.now(),
+      state: { case_id: appState.case_id },
+      messages: [{ id: "u_" + Date.now(), role: "user", content: text }],
+      tools: [],
+      context: [],
+      forwardedProps: {}
+    });
+  });
+
+  fetch("/cases").then(r => r.json()).then(data => {
+    (data.cases || []).forEach(cid => {
+      const opt = document.createElement("option");
+      opt.value = cid;
+      opt.textContent = cid;
+      caseSelect.appendChild(opt);
+    });
+  });
+})();
+</script>
+</body>
+</html>

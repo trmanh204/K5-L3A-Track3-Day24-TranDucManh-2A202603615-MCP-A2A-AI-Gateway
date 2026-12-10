@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Day 24 Case Review · MCP App</title>
+<style>
+  :root {
+    --bg: #f8fafc; --card: #ffffff; --border: #e2e8f0; --ink: #0f172a;
+    --muted: #64748b; --accent: #2563eb; --ok: #15803d; --warn: #b45309; --bad: #b91c1c;
+    --ok-bg: #dcfce7; --warn-bg: #fef3c7; --bad-bg: #fee2e2; --chip: #f1f5f9;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+         background: var(--bg); color: var(--ink); font-size: 14px; line-height: 1.45; }
+  .header { display: flex; justify-content: space-between; align-items: center; gap: 12px;
+            flex-wrap: wrap; margin-bottom: 14px; }
+  .title { font-size: 18px; font-weight: 700; margin: 0; }
+  .badge { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+  .badge-ok { background: var(--ok-bg); color: var(--ok); }
+  .badge-warn { background: var(--warn-bg); color: var(--warn); }
+  .badge-bad { background: var(--bad-bg); color: var(--bad); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 14px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px; margin-bottom: 12px; }
+  .card h2 { margin: 0 0 10px 0; font-size: 13px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+  .metric-val { font-size: 20px; font-weight: 700; margin: 2px 0; }
+  .metric-sub { font-size: 12px; color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { font-size: 12px; color: var(--muted); font-weight: 600; }
+  code { background: var(--chip); padding: 2px 5px; border-radius: 4px; font-size: 12px; }
+  .flag-bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  select, button { padding: 7px 12px; border-radius: 6px; border: 1px solid var(--border); font-size: 13px; }
+  button { background: var(--accent); color: #fff; border-color: var(--accent); cursor: pointer; font-weight: 600; }
+  button:disabled { opacity: 0.55; cursor: not-allowed; }
+  .status-msg { font-size: 12px; color: var(--muted); margin-top: 6px; }
+  .empty { color: var(--muted); font-style: italic; }
+</style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <h1 class="title" id="case-title">Case Review · Waiting for host...</h1>
+      <div class="metric-sub" id="case-subtitle">MCP Apps · ui://case-review/review.html</div>
+    </div>
+    <span class="badge badge-warn" id="status-badge">loading</span>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h2>Assessment</h2>
+      <div class="metric-val" id="primary-issue">-</div>
+      <div class="metric-sub" id="confidence-line">Confidence: -</div>
+    </div>
+    <div class="card">
+      <h2>Financial Resolution</h2>
+      <div class="metric-val" id="refund-total">R$ 0.00</div>
+      <div class="metric-sub" id="refund-lines-summary">No refund lines</div>
+    </div>
+    <div class="card">
+      <h2>Responsible Parties</h2>
+      <div id="parties-list" class="empty">-</div>
+    </div>
+    <div class="card">
+      <h2>Data Conflicts</h2>
+      <div id="conflicts-list" class="empty">None</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Evidence Provenance &amp; Agent Linkage</h2>
+    <table>
+      <thead><tr><th>Evidence Ref</th><th>Consumed By</th><th>Status</th></tr></thead>
+      <tbody id="evidence-tbody"><tr><td colspan="3" class="empty">No data yet</td></tr></tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>Human Review · Flag Case</h2>
+    <div class="flag-bar">
+      <select id="reason-select" aria-label="Reason code">
+        <option value="LOW_CONFIDENCE_CHECK">LOW_CONFIDENCE_CHECK</option>
+        <option value="DATA_CONFLICT_VERIFY">DATA_CONFLICT_VERIFY</option>
+        <option value="HIGH_REFUND_APPROVAL">HIGH_REFUND_APPROVAL</option>
+        <option value="UNLINKED_EVIDENCE_REF">UNLINKED_EVIDENCE_REF</option>
+      </select>
+      <button id="flag-btn" type="button" disabled>Flag for Review</button>
+    </div>
+    <div class="status-msg" id="flag-status">Ready once a case is loaded.</div>
+  </div>
+
+  <div class="card">
+    <h2>Multi-Agent Trace Timeline</h2>
+    <table>
+      <thead><tr><th>Time</th><th>Actor</th><th>Event</th><th>Decision / Tool</th></tr></thead>
+      <tbody id="timeline-tbody"><tr><td colspan="4" class="empty">No events yet</td></tr></tbody>
+    </table>
+  </div>
+
+<script>
+(function () {
+  "use strict";
+  let nextRpcId = 1;
+  let currentCaseId = null;
+  const pending = new Map();
+
+  function postToHost(payload) {
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage(payload, "*");
+    }
+  }
+
+  function sendRequest(method, params) {
+    const id = nextRpcId++;
+    return new Promise((resolve, reject) => {
+      pending.set(id, { resolve, reject });
+      postToHost({ jsonrpc: "2.0", id, method, params });
+    });
+  }
+
+  function sendNotification(method, params) {
+    postToHost({ jsonrpc: "2.0", method, params });
+  }
+
+  function reportSize() {
+    sendNotification("ui/notifications/size-changed", {
+      width: document.documentElement.scrollWidth,
+      height: document.documentElement.scrollHeight
+    });
+  }
+
+  function clearNode(el) {
+    while (el.firstChild) el.removeChild(el.firstChild);
+  }
+
+  function makeCell(text, asCode) {
+    const td = document.createElement("td");
+    if (asCode) {
+      const code = document.createElement("code");
+      code.textContent = text;
+      td.appendChild(code);
+    } else {
+      td.textContent = text;
+    }
+    return td;
+  }
+
+  function renderCase(data) {
+    if (!data || typeof data !== "object") return;
+    currentCaseId = data.case_id || null;
+
+    document.getElementById("case-title").textContent = "Case Review · " + (currentCaseId || "Unknown");
+    const assessment = data.assessment || {};
+    const status = assessment.case_status || "unknown";
+    const badge = document.getElementById("status-badge");
+    badge.textContent = status;
+    badge.className = "badge " + (status === "no_action" ? "badge-ok" : status === "action_required" ? "badge-warn" : "badge-bad");
+
+    document.getElementById("primary-issue").textContent = assessment.primary_issue || "-";
+    const conf = typeof assessment.confidence === "number" ? (assessment.confidence * 100).toFixed(1) + "%" : "-";
+    document.getElementById("confidence-line").textContent = "Confidence: " + conf;
+
+    const fin = data.financial_resolution || {};
+    const total = typeof fin.recommended_refund_brl === "number" ? fin.recommended_refund_brl.toFixed(2) : "0.00";
+    document.getElementById("refund-total").textContent = "R$ " + total;
+    const lines = Array.isArray(fin.refund_lines) ? fin.refund_lines : [];
+    document.getElementById("refund-lines-summary").textContent = lines.length
+      ? lines.map(l => l.reason_code + ": R$ " + Number(l.amount_brl).toFixed(2) + " (" + (l.entity_id || "-") + ")").join(" | ")
+      : "No refund lines";
+
+    const partiesEl = document.getElementById("parties-list");
+    clearNode(partiesEl);
+    const parties = Array.isArray(data.responsible_parties) ? data.responsible_parties : [];
+    if (!parties.length) {
+      partiesEl.textContent = "None";
+    } else {
+      partiesEl.className = "";
+      parties.forEach(p => {
+        const div = document.createElement("div");
+        div.textContent = p.party_type + (p.party_id ? " (" + p.party_id + ")" : "");
+        partiesEl.appendChild(div);
+      });
+    }
+
+    const conflictsEl = document.getElementById("conflicts-list");
+    clearNode(conflictsEl);
+    const conflicts = Array.isArray(data.data_conflicts) ? data.data_conflicts : [];
+    if (!conflicts.length) {
+      conflictsEl.className = "empty";
+      conflictsEl.textContent = "None";
+    } else {
+      conflictsEl.className = "";
+      conflicts.forEach(c => {
+        const div = document.createElement("div");
+        div.textContent = c.field + ": " + (c.sources || []).join(" vs ") + " -> " + c.selected_source + " (" + c.resolution_code + ")";
+        conflictsEl.appendChild(div);
+      });
+    }
+
+    const evTbody = document.getElementById("evidence-tbody");
+    clearNode(evTbody);
+    const evRefs = Array.isArray(data.evidence_refs) ? data.evidence_refs : [];
+    if (!evRefs.length) {
+      const tr = document.createElement("tr");
+      const td = makeCell("No evidence references cited", false);
+      td.colSpan = 3;
+      td.className = "empty";
+      tr.appendChild(td);
+      evTbody.appendChild(tr);
+    } else {
+      evRefs.forEach(item => {
+        const tr = document.createElement("tr");
+        tr.appendChild(makeCell(item.evidence_ref || "", true));
+        const actors = Array.isArray(item.consumed_by) && item.consumed_by.length ? item.consumed_by.join(", ") : "không liên kết";
+        tr.appendChild(makeCell(actors, false));
+        const tdStatus = document.createElement("td");
+        const span = document.createElement("span");
+        span.className = "badge " + (item.linked ? "badge-ok" : "badge-bad");
+        span.textContent = item.linked ? "linked" : "unlinked";
+        tdStatus.appendChild(span);
+        tr.appendChild(tdStatus);
+        evTbody.appendChild(tr);
+      });
+    }
+
+    const tlTbody = document.getElementById("timeline-tbody");
+    clearNode(tlTbody);
+    const timeline = Array.isArray(data.timeline) ? data.timeline : [];
+    timeline.forEach(ev => {
+      const tr = document.createElement("tr");
+      tr.appendChild(makeCell((ev.occurred_at || "").replace("T", " ").slice(0, 19), false));
+      tr.appendChild(makeCell(ev.actor || "", true));
+      tr.appendChild(makeCell(ev.event_type || "", false));
+      const detail = [ev.decision_code, ev.tool_name].filter(Boolean).join(" / ") || "-";
+      tr.appendChild(makeCell(detail, false));
+      tlTbody.appendChild(tr);
+    });
+
+    const flagBtn = document.getElementById("flag-btn");
+    flagBtn.disabled = !currentCaseId;
+    const flags = Array.isArray(data.flags) ? data.flags : [];
+    document.getElementById("flag-status").textContent = flags.length
+      ? "Existing flags: " + flags.map(f => f.reason_code).join(", ")
+      : "No flags recorded for this case.";
+
+    reportSize();
+  }
+
+  document.getElementById("flag-btn").addEventListener("click", async () => {
+    if (!currentCaseId) return;
+    const reason = document.getElementById("reason-select").value;
+    const statusEl = document.getElementById("flag-status");
+    statusEl.textContent = "Submitting flag " + reason + "...";
+    try {
+      const res = await sendRequest("tools/call", {
+        name: "flag_case",
+        arguments: { case_id: currentCaseId, reason_code: reason }
+      });
+      const sc = res && res.structuredContent ? res.structuredContent : res;
+      statusEl.textContent = sc && sc.duplicate
+        ? "Already flagged with " + reason + " (idempotent)."
+        : "Flagged " + currentCaseId + " with " + reason + ".";
+      reportSize();
+    } catch (err) {
+      statusEl.textContent = "Failed to flag: " + String(err);
+    }
+  });
+
+  window.addEventListener("message", (event) => {
+    if (event.source !== window.parent) return;
+    const msg = event.data;
+    if (!msg || typeof msg !== "object") return;
+
+    if (msg.id !== undefined && pending.has(msg.id)) {
+      const entry = pending.get(msg.id);
+      pending.delete(msg.id);
+      if (msg.error) entry.reject(msg.error.message || "RPC error");
+      else entry.resolve(msg.result);
+      return;
+    }
+
+    if (msg.method === "ui/notifications/tool-input") {
+      const cid = msg.params && msg.params.arguments && msg.params.arguments.case_id;
+      if (cid) document.getElementById("case-title").textContent = "Case Review · Loading " + cid + "...";
+    } else if (msg.method === "ui/notifications/tool-result") {
+      const result = msg.params || {};
+      const payload = result.structuredContent || result.structured_content;
+      if (payload) renderCase(payload);
+    }
+  });
+
+  // Expose helper for standalone local inspection/testing
+  window.__renderCaseReview = renderCase;
+
+  sendRequest("ui/initialize", {
+    protocolVersion: "2026-01-26",
+    appCapabilities: { tools: { listChanged: false } }
+  }).then(() => {
+    sendNotification("ui/notifications/initialized", {});
+    reportSize();
+  }).catch(() => {
+    // Standalone browser preview without MCP Apps host
+  });
+})();
+</script>
+</body>
+</html>
