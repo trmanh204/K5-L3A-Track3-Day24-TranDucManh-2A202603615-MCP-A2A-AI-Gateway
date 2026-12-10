@@ -32,6 +32,7 @@
   .section { margin-bottom: 12px; }
   .log-list { max-height: 260px; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; padding: 8px; }
   .row { padding: 5px 6px; border-bottom: 1px solid #f1f5f9; font-size: 13px; }
+  .row-retry { background: #fef3c7; border-left: 3px solid #d97706; font-weight: 600; }
   .row:last-child { border-bottom: none; }
   code { background: #f1f5f9; padding: 1px 5px; border-radius: 4px; font-size: 12px; }
   pre { background: #f8fafc; border: 1px solid var(--border); border-radius: 8px; padding: 10px;
@@ -104,9 +105,9 @@
     while (el.firstChild) el.removeChild(el.firstChild);
   }
 
-  function appendLog(container, text) {
+  function appendLog(container, text, extraClass) {
     const div = document.createElement("div");
-    div.className = "row";
+    div.className = "row" + (extraClass ? " " + extraClass : "");
     div.textContent = text;
     container.appendChild(div);
     container.scrollTop = container.scrollHeight;
@@ -179,9 +180,18 @@
         if (entry) appendLog(eventsLog, "TOOL_CALL_END: " + entry.name + " " + entry.args);
         break;
       }
-      case "TOOL_CALL_RESULT":
-        appendLog(eventsLog, "TOOL_CALL_RESULT (" + ev.toolCallId + "): " + ev.content);
+      case "TOOL_CALL_RESULT": {
+        let parsed = null;
+        try { parsed = JSON.parse(ev.content); } catch (_) {}
+        const retried = parsed && typeof parsed.retries === "number" ? parsed.retries : 0;
+        const prefix = retried > 0 ? "[RETRIED x" + retried + " · RECOVERED] " : "";
+        appendLog(
+          eventsLog,
+          prefix + "TOOL_CALL_RESULT (" + ev.toolCallId + "): " + ev.content,
+          retried > 0 ? "row-retry" : ""
+        );
         break;
+      }
       case "TEXT_MESSAGE_START":
         currentAssistantEl = appendChat("assistant", "");
         break;

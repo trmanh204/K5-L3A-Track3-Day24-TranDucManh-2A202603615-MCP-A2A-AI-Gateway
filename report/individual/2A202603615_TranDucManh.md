@@ -119,6 +119,12 @@ Bài là **mô phỏng**. Với mỗi phần, nêu một hệ quả cụ thể c
 - **Thành phần**: MCP server `case-review` ([server.py](../../advanced/mcp_apps/server.py)) dùng `mcp.server.apps.Apps`, gắn giao diện HTML tự chứa ([review.html](../../advanced/mcp_apps/review.html)) qua `ui://case-review/review.html` (MIME `text/html;profile=mcp-app`), giao tiếp JSON-RPC qua `postMessage` (`ui/initialize`, `ui/notifications/initialized`, `tool-input`, `tool-result`, `tools/call`, `size-changed`), chỉ dùng `textContent` (không dùng `innerHTML`) và chỉ đọc `outputs/` + `traces/trace.jsonl`.
 - **Công cụ**: `review_case(case_id)` (phát hiện cả `evidence_ref` không có `tool_result_consumed` tương ứng), `flag_case(case_id, reason_code)` (`visibility=["app"]`, ghi idempotent vào `review/flags.jsonl`), `list_cases()`, `list_flagged()`. Chặn path traversal bằng `CASE_ID_PATTERN` và kiểm tra `reason_code` theo `^[A-Z][A-Z0-9_]{2,79}$`.
 - **Kiểm thử in-process (`test_mcp_apps.py`)**: `3 passed` bằng `mcp.Client(server)` kiểm tra metadata `_meta.ui`, MIME resource, phát hiện ref không liên kết, chặn `../secrets`, và tính idempotent của `flag_case`.
+- **Demo duyệt 3 case & đánh dấu 1 case** (kết quả gọi trực tiếp `review_case` qua `mcp.Client` trên `outputs/` lần chạy `final`):
+  | `case_id` | `primary_issue` | `case_status` | `confidence` | Hoàn tiền (BRL) | Evidence (`unlinked`) | Conflicts | Timeline events | Đánh dấu (`flag_case`) |
+  |---|---|---|---|---|---|---|---|---|
+  | `L3A_MOCK_007` | `insufficient_evidence` | `needs_investigation` | `0.25` | `0.00` | `1` (`0`) | `0` | `6` | Không |
+  | `L3A_MOCK_022` | `late_delivery_seller` | `action_required` | `0.90` | `32.65` | `5` (`0`) | `1` | `20` | `DATA_CONFLICT_VERIFY` |
+  | `L3A_MOCK_033` | `unsupported_claim` | `no_action` | `0.95` | `0.00` | `3` (`0`) | `0` | `13` | Không |
 - **Cách chạy**: `.\.venv\Scripts\python.exe -m advanced.mcp_apps.server --transport streamable-http --port 8010`.
 - **Trả lời câu hỏi thảo luận**: (1) Tách server duyệt khỏi Evidence Gateway giúp đảm bảo nguyên tắc phân tách quyền (separation of duties): server duyệt chỉ đọc kết quả đầu ra và không bao giờ chạm dữ liệu gốc hay sinh `ev_...` mới; (2) Nên yêu cầu người duyệt khi `confidence < 0.8`, `recommended_refund_brl` vượt ngưỡng giá trị cao (ví dụ > 200 BRL), có `data_conflicts`, hoặc có `unlinked_evidence_refs`; (3) Tuyệt đối không đưa API key, `.env`, prompt hệ thống, chain-of-thought hay PII nhạy cảm của khách hàng qua kênh `postMessage`.
 
@@ -127,10 +133,11 @@ Bài là **mô phỏng**. Với mỗi phần, nêu một hệ quả cụ thể c
 ### 6.2 Bonus 2 · AG-UI (`advanced/ag_ui/`)
 
 - **Thành phần**: Web app Starlette + SSE ([app.py](../../advanced/ag_ui/app.py)) và giao diện hai khung tự chứa ([index.html](../../advanced/ag_ui/index.html)) bọc trực tiếp `solve_case` mà **không sửa** `workflow.py`:
-  - `ObservingGateway` phát chuỗi `TOOL_CALL_START` → `TOOL_CALL_ARGS` → `TOOL_CALL_END` → `TOOL_CALL_RESULT` (chỉ gửi tóm tắt `{evidence_ref, domain, found}`, không gửi dữ liệu thô).
+  - `ObservingGateway` phát chuỗi `TOOL_CALL_START` → `TOOL_CALL_ARGS` → `TOOL_CALL_END` → `TOOL_CALL_RESULT` (chỉ gửi tóm tắt `{evidence_ref, domain, found, retries}`, làm nổi bật `[RETRIED xN · RECOVERED]` khi có retry từ `ResilientGateway` và không gửi dữ liệu thô).
   - `ObservingTrace` ghi riêng vào `traces/agui-trace.jsonl`, phát cặp `STEP_STARTED`/`STEP_FINISHED` và `STATE_DELTA` (`add /timeline/-`).
   - Khung chat hậu kiểm theo `threadId` trả lời câu hỏi tiếp theo hoàn toàn từ `output` đã giải (qua `LLMGateway` kèm rule fallback `answer_followup_rules`).
-- **Kiểm thử (`test_ag_ui.py`)**: `3 passed` kiểm tra toàn bộ quy tắc thứ tự sự kiện (`RUN_STARTED` → ... → `RUN_FINISHED`), áp tuần tự `STATE_SNAPSHOT` + mọi `STATE_DELTA` cho `status="done"` và đủ 5 loại trace event bắt buộc, chat follow-up cùng `threadId`, ném lỗi kết thúc bằng `RUN_ERROR`, và retry thành công khi `fault_rate=0.2`.
+- **Kiểm thử (`test_ag_ui.py`)**: `3 passed` kiểm tra toàn bộ quy tắc thứ tự sự kiện (`RUN_STARTED` → ... → `RUN_FINISHED`), áp tuần tự `STATE_SNAPSHOT` + mọi `STATE_DELTA` cho `status="done"` và đủ 5 loại trace event bắt buộc, chat follow-up cùng `threadId`, ném lỗi kết thúc bằng `RUN_ERROR`, và xác nhận `retries >= 1` vẫn hoàn tất khi có lỗi tạm thời.
+- **Demo `--fault-rate 0.05`**: Chạy `day24 mock-server --fault-rate 0.05` trên `L3A_MOCK_022`, UI ghi nhận trực tiếp `get_order` bị lỗi 503 và hồi phục sau 1 lần retry (`[RETRIED x1 · RECOVERED]`, `"retries": 1`), hoàn tất `done` và trả lời chính xác 2 câu hỏi hậu kiểm.
 - **Cách chạy**: Terminal 1 chạy `day24 mock-server --fault-rate 0.05`; Terminal 2 chạy `.\.venv\Scripts\python.exe -m advanced.ag_ui.app --port 8020` rồi mở `http://127.0.0.1:8020`.
 - **Trả lời câu hỏi thảo luận**: (1) `TOOL_CALL_RESULT` chỉ nên mang tóm tắt `{evidence_ref, domain, found}` để tránh rò rỉ PII khách hàng lên trình duyệt và giảm băng thông SSE; (2) `STATE_DELTA` tiết kiệm băng thông cho cập nhật tăng dần, còn `STATE_SNAPSHOT` nên gửi lúc khởi tạo hoặc khi client mất kết nối/reconnect cần đồng bộ lại toàn bộ trạng thái; (3) Khi người dùng đóng tab giữa chừng, backend nên nhận tín hiệu ngắt kết nối (disconnect) để hủy `asyncio.Task` đang chạy (`task.cancel()`) và dọn cache `forget_case()` nhằm tránh rò rỉ tài nguyên.
 

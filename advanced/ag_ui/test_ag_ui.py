@@ -253,7 +253,7 @@ def test_investigation_event_ordering_state_patch_and_followup(tmp_path: Path) -
                 tool_seqs.setdefault(ev.tool_call_id, []).append(ev.type.value)
                 if ev.type.value == "TOOL_CALL_RESULT":
                     payload = json.loads(ev.content)
-                    assert set(payload.keys()) == {"evidence_ref", "domain", "found"}
+                    assert set(payload.keys()) == {"evidence_ref", "domain", "found", "retries"}
         assert tool_seqs, "expected MCP tool call events"
         for seq in tool_seqs.values():
             assert seq == ["TOOL_CALL_START", "TOOL_CALL_ARGS", "TOOL_CALL_END", "TOOL_CALL_RESULT"]
@@ -369,7 +369,7 @@ def test_solver_exception_emits_run_error_and_stops(tmp_path: Path) -> None:
 
 def test_transient_fault_is_retried_and_completes_cleanly(tmp_path: Path) -> None:
     world, cases = _mock_world_and_case()
-    service = EvidenceService(world, tmp_path / "audit.jsonl", fault_rate=0.2, seed=42)
+    service = EvidenceService(world, tmp_path / "audit.jsonl", fault_rate=0.4, seed=7)
     contracts = Contracts(REPO / "contracts" / "schemas")
     store = ThreadStore()
 
@@ -389,7 +389,7 @@ def test_transient_fault_is_retried_and_completes_cleanly(tmp_path: Path) -> Non
                 inp,
                 cases=cases,
                 gateway_factory=_make_gateway_factory(
-                    service, RetryPolicy(max_attempts=5, base_delay=0.001)
+                    service, RetryPolicy(max_attempts=6, base_delay=0.001)
                 ),
                 contracts=contracts,
                 trace_path=tmp_path / "agui-trace.jsonl",
@@ -399,5 +399,9 @@ def test_transient_fault_is_retried_and_completes_cleanly(tmp_path: Path) -> Non
         ]
         assert events[0].type.value == "RUN_STARTED"
         assert events[-1].type.value == "RUN_FINISHED"
+        result_payloads = [
+            json.loads(ev.content) for ev in events if ev.type.value == "TOOL_CALL_RESULT"
+        ]
+        assert any(p.get("retries", 0) >= 1 for p in result_payloads)
 
     asyncio.run(scenario())

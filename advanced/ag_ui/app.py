@@ -79,10 +79,12 @@ class ObservingGateway:
             )
         )
         self._queue.put_nowait(ToolCallEndEvent(tool_call_id=call_id))
+        retries_before = self._inner.stats.retries
         try:
             evidence = await self._inner.call(tool_name, case_id=case_id, **arguments)
         except Exception as exc:
-            summary = {"ok": False, "error": type(exc).__name__}
+            retried = self._inner.stats.retries - retries_before
+            summary = {"ok": False, "error": type(exc).__name__, "retries": retried}
             self._queue.put_nowait(
                 ToolCallResultEvent(
                     message_id=f"msg_{secrets.token_hex(6)}",
@@ -93,12 +95,14 @@ class ObservingGateway:
             )
             raise
 
+        retried = self._inner.stats.retries - retries_before
         data = evidence.get("data")
         found = data.get("found", True) if isinstance(data, dict) else True
         summary = {
             "evidence_ref": evidence["evidence_ref"],
             "domain": evidence["domain"],
             "found": bool(found),
+            "retries": retried,
         }
         self._queue.put_nowait(
             ToolCallResultEvent(
